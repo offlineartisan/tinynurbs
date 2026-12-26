@@ -66,12 +66,21 @@ glm::vec<dim, T> curvePoint(unsigned int degree, const std::vector<T> &knots,
 
     // Find span and corresponding non-zero basis functions
     int span = findSpan(degree, knots, u);
-    std::vector<T> N = bsplineBasis(degree, span, knots, u);
+    T N_stack[kSmallDegreeStackLimit + 1];
+    std::vector<T> N_heap;
+    T *N = N_stack;
+    if (degree > kSmallDegreeStackLimit)
+    {
+        N_heap.resize(degree + 1);
+        N = N_heap.data();
+    }
+    bsplineBasisInto(degree, span, knots, u, N);
 
     // Compute point
+    const int base = span - static_cast<int>(degree);
     for (unsigned int j = 0; j <= degree; j++)
     {
-        point += static_cast<T>(N[j]) * control_points[span - degree + j];
+        point += static_cast<T>(N[j]) * control_points[base + static_cast<int>(j)];
     }
     return point;
 }
@@ -144,16 +153,33 @@ glm::vec<dim, T> surfacePoint(unsigned int degree_u, unsigned int degree_v,
     // Find span and non-zero basis functions
     int span_u = findSpan(degree_u, knots_u, u);
     int span_v = findSpan(degree_v, knots_v, v);
-    std::vector<T> Nu = bsplineBasis(degree_u, span_u, knots_u, u);
-    std::vector<T> Nv = bsplineBasis(degree_v, span_v, knots_v, v);
 
-    for (int l = 0; l <= degree_v; l++)
+    T Nu_stack[kSmallDegreeStackLimit + 1];
+    T Nv_stack[kSmallDegreeStackLimit + 1];
+    std::vector<T> Nu_heap, Nv_heap;
+    T *Nu = Nu_stack;
+    T *Nv = Nv_stack;
+    if (degree_u > kSmallDegreeStackLimit)
+    {
+        Nu_heap.resize(degree_u + 1);
+        Nu = Nu_heap.data();
+    }
+    if (degree_v > kSmallDegreeStackLimit)
+    {
+        Nv_heap.resize(degree_v + 1);
+        Nv = Nv_heap.data();
+    }
+    bsplineBasisInto(degree_u, span_u, knots_u, u, Nu);
+    bsplineBasisInto(degree_v, span_v, knots_v, v, Nv);
+
+    const int base_u = span_u - static_cast<int>(degree_u);
+    const int base_v = span_v - static_cast<int>(degree_v);
+    for (int l = 0; l <= static_cast<int>(degree_v); l++)
     {
         glm::vec<dim, T> temp(0.0);
-        for (int k = 0; k <= degree_u; k++)
+        for (int k = 0; k <= static_cast<int>(degree_u); k++)
         {
-            temp += static_cast<T>(Nu[k]) *
-                    control_points(span_u - degree_u + k, span_v - degree_v + l);
+            temp += static_cast<T>(Nu[k]) * control_points(base_u + k, base_v + l);
         }
 
         point += static_cast<T>(Nv[l]) * temp;
@@ -201,26 +227,33 @@ surfaceDerivatives(unsigned int degree_u, unsigned int degree_v, const std::vect
     unsigned int du = std::min(num_ders, degree_u);
     unsigned int dv = std::min(num_ders, degree_v);
 
-    std::vector<glm::vec<dim, T>> temp;
-    temp.resize(degree_v + 1);
-    // Compute derivatives
-    for (int k = 0; k <= du; k++)
+    glm::vec<dim, T> temp_stack[kSmallDegreeStackLimit + 1];
+    std::vector<glm::vec<dim, T>> temp_heap;
+    glm::vec<dim, T> *temp = temp_stack;
+    if (degree_v > kSmallDegreeStackLimit)
     {
-        for (int s = 0; s <= degree_v; s++)
+        temp_heap.resize(degree_v + 1);
+        temp = temp_heap.data();
+    }
+    const int base_u = span_u - static_cast<int>(degree_u);
+    const int base_v = span_v - static_cast<int>(degree_v);
+    // Compute derivatives
+    for (int k = 0; k <= static_cast<int>(du); k++)
+    {
+        for (int s = 0; s <= static_cast<int>(degree_v); s++)
         {
             temp[s] = glm::vec<dim, T>(0.0);
-            for (int r = 0; r <= degree_u; r++)
+            for (int r = 0; r <= static_cast<int>(degree_u); r++)
             {
-                temp[s] += static_cast<T>(ders_u(k, r)) *
-                           control_points(span_u - degree_u + r, span_v - degree_v + s);
+                temp[s] += static_cast<T>(ders_u(k, r)) * control_points(base_u + r, base_v + s);
             }
         }
 
-        int dd = std::min(num_ders - k, dv);
+        int dd = std::min(static_cast<int>(num_ders) - k, static_cast<int>(dv));
 
         for (int l = 0; l <= dd; l++)
         {
-            for (int s = 0; s <= degree_v; s++)
+            for (int s = 0; s <= static_cast<int>(degree_v); s++)
             {
                 surf_ders(k, l) += ders_v(l, s) * temp[s];
             }
@@ -252,19 +285,27 @@ template <typename T> glm::vec<3, T> curvePoint(const Curve<T> &crv, T u)
  */
 template <typename T> glm::vec<3, T> curvePoint(const RationalCurve<T> &crv, T u)
 {
-
     typedef glm::vec<4, T> tvecnp1;
 
-    // Compute homogenous coordinates of control points
-    std::vector<tvecnp1> Cw;
-    Cw.reserve(crv.control_points.size());
-    for (size_t i = 0; i < crv.control_points.size(); i++)
+    int span = findSpan(crv.degree, crv.knots, u);
+    T N_stack[internal::kSmallDegreeStackLimit + 1];
+    std::vector<T> N_heap;
+    T *N = N_stack;
+    if (crv.degree > internal::kSmallDegreeStackLimit)
     {
-        Cw.push_back(tvecnp1(util::cartesianToHomogenous(crv.control_points[i], crv.weights[i])));
+        N_heap.resize(crv.degree + 1);
+        N = N_heap.data();
     }
+    internal::bsplineBasisInto(crv.degree, span, crv.knots, u, N);
 
-    // Compute point using homogenous coordinates
-    tvecnp1 pointw = internal::curvePoint(crv.degree, crv.knots, Cw, u);
+    tvecnp1 pointw(T(0));
+    const int base = span - static_cast<int>(crv.degree);
+    for (unsigned int j = 0; j <= crv.degree; j++)
+    {
+        const int idx = base + static_cast<int>(j);
+        pointw += static_cast<T>(N[j]) *
+                  util::cartesianToHomogenous(crv.control_points[idx], crv.weights[idx]);
+    }
 
     // Convert back to cartesian coordinates
     return util::homogenousToCartesian(pointw);
@@ -305,36 +346,34 @@ std::vector<glm::vec<3, T>> curveDerivatives(const RationalCurve<T> &crv, int nu
     std::vector<tvecn> curve_ders;
     curve_ders.reserve(num_ders + 1);
 
-    // Compute homogenous coordinates of control points
-    std::vector<tvecnp1> Cw;
-    Cw.reserve(crv.control_points.size());
-    for (size_t i = 0; i < crv.control_points.size(); i++)
-    {
-        Cw.push_back(util::cartesianToHomogenous(crv.control_points[i], crv.weights[i]));
-    }
+    int span = findSpan(crv.degree, crv.knots, u);
+    array2<T> ders = bsplineDerBasis<T>(crv.degree, span, crv.knots, u, num_ders);
 
-    // Derivatives of Cw
-    std::vector<tvecnp1> Cwders =
-        internal::curveDerivatives(crv.degree, crv.knots, Cw, num_ders, u);
-
-    // Split Cwders into coordinates and weights
-    std::vector<tvecn> Aders;
-    std::vector<T> wders;
-    for (const auto &val : Cwders)
+    std::vector<tvecnp1> Cwders(num_ders + 1, tvecnp1(T(0.0)));
+    const int du = num_ders < static_cast<int>(crv.degree) ? num_ders : static_cast<int>(crv.degree);
+    const int base = span - static_cast<int>(crv.degree);
+    for (int k = 0; k <= du; k++)
     {
-        Aders.push_back(util::truncateHomogenous(val));
-        wders.push_back(val.w);
+        tvecnp1 acc(T(0.0));
+        for (int j = 0; j <= static_cast<int>(crv.degree); j++)
+        {
+            const int idx = base + j;
+            acc += static_cast<T>(ders(k, j)) *
+                   util::cartesianToHomogenous(crv.control_points[idx], crv.weights[idx]);
+        }
+        Cwders[k] = acc;
     }
 
     // Compute rational derivatives
+    const T w0 = Cwders[0].w;
     for (int k = 0; k <= num_ders; k++)
     {
-        tvecn v = Aders[k];
+        tvecn v = util::truncateHomogenous(Cwders[k]);
         for (int i = 1; i <= k; i++)
         {
-            v -= static_cast<T>(util::binomial(k, i)) * wders[i] * curve_ders[k - i];
+            v -= static_cast<T>(util::binomial(k, i)) * Cwders[i].w * curve_ders[k - i];
         }
-        curve_ders.push_back(v / wders[0]);
+        curve_ders.push_back(v / w0);
     }
     return curve_ders;
 }
@@ -395,24 +434,45 @@ template <typename T> glm::vec<3, T> surfacePoint(const Surface<T> &srf, T u, T 
  */
 template <typename T> glm::vec<3, T> surfacePoint(const RationalSurface<T> &srf, T u, T v)
 {
-
     typedef glm::vec<4, T> tvecnp1;
 
-    // Compute homogenous coordinates of control points
-    array2<tvecnp1> Cw;
-    Cw.resize(srf.control_points.rows(), srf.control_points.cols());
-    for (int i = 0; i < srf.control_points.rows(); i++)
-    {
-        for (int j = 0; j < srf.control_points.cols(); j++)
-        {
-            Cw(i, j) =
-                tvecnp1(util::cartesianToHomogenous(srf.control_points(i, j), srf.weights(i, j)));
-        }
-    }
+    int span_u = findSpan(srf.degree_u, srf.knots_u, u);
+    int span_v = findSpan(srf.degree_v, srf.knots_v, v);
 
-    // Compute point using homogenous coordinates
-    tvecnp1 pointw =
-        internal::surfacePoint(srf.degree_u, srf.degree_v, srf.knots_u, srf.knots_v, Cw, u, v);
+    T Nu_stack[internal::kSmallDegreeStackLimit + 1];
+    T Nv_stack[internal::kSmallDegreeStackLimit + 1];
+    std::vector<T> Nu_heap, Nv_heap;
+    T *Nu = Nu_stack;
+    T *Nv = Nv_stack;
+    if (srf.degree_u > internal::kSmallDegreeStackLimit)
+    {
+        Nu_heap.resize(srf.degree_u + 1);
+        Nu = Nu_heap.data();
+    }
+    if (srf.degree_v > internal::kSmallDegreeStackLimit)
+    {
+        Nv_heap.resize(srf.degree_v + 1);
+        Nv = Nv_heap.data();
+    }
+    internal::bsplineBasisInto(srf.degree_u, span_u, srf.knots_u, u, Nu);
+    internal::bsplineBasisInto(srf.degree_v, span_v, srf.knots_v, v, Nv);
+
+    tvecnp1 pointw(T(0.0));
+    const int base_u = span_u - static_cast<int>(srf.degree_u);
+    const int base_v = span_v - static_cast<int>(srf.degree_v);
+    for (int l = 0; l <= static_cast<int>(srf.degree_v); l++)
+    {
+        tvecnp1 temp(T(0.0));
+        const int iv = base_v + l;
+        for (int k = 0; k <= static_cast<int>(srf.degree_u); k++)
+        {
+            const int iu = base_u + k;
+            temp += static_cast<T>(Nu[k]) *
+                    util::cartesianToHomogenous(srf.control_points(iu, iv), srf.weights(iu, iv));
+        }
+
+        pointw += static_cast<T>(Nv[l]) * temp;
+    }
 
     // Convert back to cartesian coordinates
     return util::homogenousToCartesian(pointw);
@@ -455,36 +515,58 @@ array2<glm::vec<3, T>> surfaceDerivatives(const RationalSurface<T> &srf, int num
     typedef vec<3, T> tvecn;
     typedef vec<4, T> tvecnp1;
 
-    array2<tvecnp1> homo_cp;
-    homo_cp.resize(srf.control_points.rows(), srf.control_points.cols());
-    for (int i = 0; i < srf.control_points.rows(); ++i)
+    int span_u = findSpan(srf.degree_u, srf.knots_u, u);
+    int span_v = findSpan(srf.degree_v, srf.knots_v, v);
+    array2<T> ders_u = bsplineDerBasis(srf.degree_u, span_u, srf.knots_u, u, num_ders);
+    array2<T> ders_v = bsplineDerBasis(srf.degree_v, span_v, srf.knots_v, v, num_ders);
+
+    array2<tvecnp1> homo_ders(num_ders + 1, num_ders + 1, tvecnp1(T(0.0)));
+    const int du = std::min(num_ders, static_cast<int>(srf.degree_u));
+    const int dv = std::min(num_ders, static_cast<int>(srf.degree_v));
+
+    tvecnp1 temp_stack[internal::kSmallDegreeStackLimit + 1];
+    std::vector<tvecnp1> temp_heap;
+    tvecnp1 *temp = temp_stack;
+    if (srf.degree_v > internal::kSmallDegreeStackLimit)
     {
-        for (int j = 0; j < srf.control_points.cols(); ++j)
-        {
-            homo_cp(i, j) =
-                util::cartesianToHomogenous(srf.control_points(i, j), srf.weights(i, j));
-        }
+        temp_heap.resize(srf.degree_v + 1);
+        temp = temp_heap.data();
     }
 
-    array2<tvecnp1> homo_ders = internal::surfaceDerivatives(
-        srf.degree_u, srf.degree_v, srf.knots_u, srf.knots_v, homo_cp, num_ders, u, v);
-
-    array2<tvecn> Aders;
-    Aders.resize(num_ders + 1, num_ders + 1);
-    for (int i = 0; i < homo_ders.rows(); ++i)
+    const int base_u = span_u - static_cast<int>(srf.degree_u);
+    const int base_v = span_v - static_cast<int>(srf.degree_v);
+    for (int k = 0; k <= du; k++)
     {
-        for (int j = 0; j < homo_ders.cols(); ++j)
+        for (int s = 0; s <= static_cast<int>(srf.degree_v); s++)
         {
-            Aders(i, j) = util::truncateHomogenous(homo_ders(i, j));
+            tvecnp1 acc(T(0.0));
+            const int iv = base_v + s;
+            for (int r = 0; r <= static_cast<int>(srf.degree_u); r++)
+            {
+                const int iu = base_u + r;
+                acc += static_cast<T>(ders_u(k, r)) *
+                       util::cartesianToHomogenous(srf.control_points(iu, iv), srf.weights(iu, iv));
+            }
+            temp[s] = acc;
+        }
+
+        int dd = std::min(num_ders - k, dv);
+        for (int l = 0; l <= dd; l++)
+        {
+            for (int s = 0; s <= static_cast<int>(srf.degree_v); s++)
+            {
+                homo_ders(k, l) += ders_v(l, s) * temp[s];
+            }
         }
     }
 
     array2<tvecn> surf_ders(num_ders + 1, num_ders + 1);
+    const T inv_w0 = T(1) / homo_ders(0, 0).w;
     for (int k = 0; k < num_ders + 1; ++k)
     {
         for (int l = 0; l < num_ders - k + 1; ++l)
         {
-            auto der = Aders(k, l);
+            auto der = util::truncateHomogenous(homo_ders(k, l));
 
             for (int j = 1; j < l + 1; ++j)
             {
@@ -504,7 +586,7 @@ array2<glm::vec<3, T>> surfaceDerivatives(const RationalSurface<T> &srf, int num
                 der -= (T)util::binomial(k, i) * tmp;
             }
 
-            der *= 1 / homo_ders(0, 0).w;
+            der *= inv_w0;
             surf_ders(k, l) = der;
         }
     }
